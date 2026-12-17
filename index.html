@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="robots" content="noindex,nofollow">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Visor de presentaciones</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #faf5f9; color: #2b1531; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { min-height: 100%; display: flex; align-items: center; justify-content: center; padding: 24px; box-sizing: border-box; }
+  .box { width: min(560px, 100%); }
+  .rule { height: 3px; width: 56px; background: #d6336c; margin-bottom: 18px; }
+  h1 { font-size: 30px; margin: 0 0 6px; letter-spacing: -0.01em; }
+  p { margin: 0; color: #6c5572; font-size: 16px; line-height: 1.5; }
+  #drop { margin-top: 26px; border: 2px dashed #c9b3c6; border-radius: 12px; padding: 38px 20px; text-align: center; cursor: pointer; background: #fff; }
+  #drop.over { border-color: #7b2d8e; background: #f6effa; }
+  #drop b { color: #7b2d8e; }
+  #drop small { display: block; margin-top: 6px; color: #8a7590; font-size: 14px; }
+  #msg { min-height: 22px; margin-top: 14px; font-size: 15px; color: #6c5572; }
+  #msg.err { color: #c0392b; }
+  #cargada { display: none; margin-top: 22px; padding: 14px 16px; border-radius: 10px; background: #f1e7f0; }
+  #cargada .fila { display: flex; gap: 10px; margin-top: 10px; }
+  button { font: inherit; font-size: 15px; font-weight: 700; padding: 9px 16px; border: 0; border-radius: 8px; cursor: pointer; }
+  .pri { background: #7b2d8e; color: #fff; }
+  .sec { background: transparent; color: #7b2d8e; box-shadow: inset 0 0 0 1.5px #7b2d8e; }
+  .nota { margin-top: 26px; font-size: 14px; color: #8a7590; }
+  kbd { font-family: ui-monospace, monospace; font-size: 13px; padding: 1px 5px; border-radius: 4px; background: #efe6ee; }
+</style>
+</head>
+<body>
+<main>
+  <div class="box">
+    <div class="rule"></div>
+    <h1>Visor de presentaciones</h1>
+    <p>Abre una presentación web empaquetada en un .zip (con su <code>index.html</code> dentro).</p>
+
+    <div id="cargada">
+      <p><b id="nombre"></b> ya está cargada en este navegador.</p>
+      <div class="fila"><button class="pri" id="abrir">Abrir</button><button class="sec" id="quitar">Quitar del navegador</button></div>
+    </div>
+
+    <div id="drop" tabindex="0" role="button" aria-label="Elegir un archivo zip">
+      <b>Arrastra aquí el .zip</b> o haz clic para elegirlo
+      <small>El archivo se abre en tu navegador: no se sube a ningún servidor.</small>
+    </div>
+    <input id="file" type="file" accept=".zip,application/zip" hidden>
+    <div id="msg" role="status"></div>
+
+    <p class="nota">Dentro de la presentación, el botón ⛶ (arriba a la derecha) la pone en pantalla completa y <kbd>Esc</kbd> la quita.</p>
+  </div>
+</main>
+<script>
+const CACHE = "visor-deck", META = "__visor__/meta.json";
+const base = new URL("./", location.href), dkey = (p) => new URL("d/" + p.split("/").map(encodeURIComponent).join("/"), base).href;
+const $ = (id) => document.getElementById(id);
+const msg = (t, err) => { $("msg").textContent = t; $("msg").className = err ? "err" : ""; };
+const ok = "serviceWorker" in navigator && window.caches && window.DecompressionStream;
+const MIME = { html: "text/html; charset=utf-8", htm: "text/html; charset=utf-8", js: "application/javascript; charset=utf-8", mjs: "application/javascript; charset=utf-8",
+  css: "text/css; charset=utf-8", json: "application/json; charset=utf-8", txt: "text/plain; charset=utf-8", csv: "text/csv; charset=utf-8", md: "text/plain; charset=utf-8",
+  svg: "image/svg+xml", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", avif: "image/avif", ico: "image/x-icon",
+  woff: "font/woff", woff2: "font/woff2", ttf: "font/ttf", otf: "font/otf", mp4: "video/mp4", webm: "video/webm", mp3: "audio/mpeg", wav: "audio/wav", ogg: "audio/ogg",
+  pdf: "application/pdf", wasm: "application/wasm" };
+const mime = (p) => MIME[(p.split(".").pop() || "").toLowerCase()] || "application/octet-stream";
+
+// Botones que se añaden a la página de entrada de la presentación: pantalla completa y volver al visor.
+const BOTONES = `
+<div class="nonav" id="__visor" style="position:fixed;right:12px;top:10px;z-index:2147483647;display:flex;gap:8px;opacity:.25;transition:opacity .2s"
+ onmouseenter="this.style.opacity=1" onmouseleave="this.style.opacity=.25">
+ <button class="nonav" title="Pantalla completa" aria-label="Pantalla completa" style="width:36px;height:36px;border:0;border-radius:50%;background:rgba(43,21,49,.55);color:#fff;font-size:18px;cursor:pointer"
+  onclick="event.stopPropagation();document.documentElement.requestFullscreen()">&#x26F6;</button>
+ <button class="nonav" title="Volver al visor" aria-label="Volver al visor" style="width:36px;height:36px;border:0;border-radius:50%;background:rgba(43,21,49,.55);color:#fff;font-size:17px;cursor:pointer"
+  onclick="event.stopPropagation();location.href=location.href.split('/d/')[0]+'/'">&#x2715;</button>
+</div>
+<script>(function(){var b=document.getElementById("__visor");document.addEventListener("fullscreenchange",function(){b.style.display=document.fullscreenElement?"none":"flex"});
+})();<\/script>
+`;
+
+// ---- lector de ZIP mínimo (stored y deflate) ----
+async function inflar(bytes) {
+  return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).arrayBuffer());
+}
+async function leerZip(buf) {
+  const u8 = new Uint8Array(buf), dv = new DataView(buf);
+  let e = -1;
+  for (let i = u8.length - 22; i >= Math.max(0, u8.length - 65557); i--) if (dv.getUint32(i, true) === 0x06054b50) { e = i; break; }
+  if (e < 0) throw new Error("No parece un archivo .zip válido.");
+  const n = dv.getUint16(e + 10, true); let p = dv.getUint32(e + 16, true);
+  if (p === 0xffffffff) throw new Error("ZIP64 no admitido: comprime la presentación con menos de 4 GB.");
+  const utf8 = new TextDecoder(), out = [];
+  for (let k = 0; k < n; k++) {
+    if (dv.getUint32(p, true) !== 0x02014b50) throw new Error("El índice del .zip está dañado.");
+    const flags = dv.getUint16(p + 8, true), metodo = dv.getUint16(p + 10, true), csize = dv.getUint32(p + 20, true);
+    const nl = dv.getUint16(p + 28, true), xl = dv.getUint16(p + 30, true), cl = dv.getUint16(p + 32, true), loc = dv.getUint32(p + 42, true);
+    const name = utf8.decode(u8.subarray(p + 46, p + 46 + nl)).replace(/\\/g, "/");
+    p += 46 + nl + xl + cl;
+    if (name.endsWith("/") || name.startsWith("__MACOSX/") || /(^|\/)\.DS_Store$/.test(name)) continue;
+    if (flags & 1) throw new Error("El .zip está cifrado con contraseña; no se puede abrir aquí.");
+    const ds = loc + 30 + dv.getUint16(loc + 26, true) + dv.getUint16(loc + 28, true), raw = u8.subarray(ds, ds + csize);
+    if (metodo !== 0 && metodo !== 8) throw new Error(`Compresión no admitida en ${name}.`);
+    out.push({ name, get: () => (metodo === 0 ? Promise.resolve(raw.slice()) : inflar(raw)) });
+  }
+  return out;
+}
+
+async function cargar(file) {
+  if (!ok) return;
+  try {
+    msg("Leyendo " + file.name + "…");
+    const ents = await leerZip(await file.arrayBuffer());
+    const htmls = ents.filter((x) => /(^|\/)index\.html?$/i.test(x.name)).sort((a, b) => a.name.split("/").length - b.name.split("/").length);
+    const entrada = htmls[0] || ents.find((x) => /\.html?$/i.test(x.name));
+    if (!entrada) throw new Error("No hay ningún index.html dentro del .zip.");
+    const raiz = entrada.name.slice(0, entrada.name.lastIndexOf("/") + 1);
+    await caches.delete(CACHE);
+    const c = await caches.open(CACHE);
+    let hechos = 0;
+    const dentro = ents.filter((x) => x.name.startsWith(raiz));
+    for (const x of dentro) {
+      const rel = x.name.slice(raiz.length); let data = await x.get();
+      if (x === entrada) {
+        let s = new TextDecoder().decode(data);
+        s = /<\/body>/i.test(s) ? s.replace(/<\/body>(?![\s\S]*<\/body>)/i, BOTONES + "</body>") : s + BOTONES;
+        data = new TextEncoder().encode(s);
+      }
+      await c.put(dkey(rel), new Response(data, { headers: { "Content-Type": mime(rel) } }));
+      if (++hechos % 25 === 0) msg(`Preparando… ${hechos} de ${dentro.length} archivos`);
+    }
+    const ent = entrada.name.slice(raiz.length);
+    await c.put(dkey(META), new Response(JSON.stringify({ nombre: file.name, entrada: ent }), { headers: { "Content-Type": "application/json" } }));
+    await navigator.serviceWorker.ready;
+    location.href = dkey(ent);
+  } catch (err) { msg(err.message || "No se pudo abrir el archivo.", true); }
+}
+
+if (!ok) msg("Este navegador no puede abrir presentaciones aquí. Prueba con Chrome, Edge, Firefox o Safari recientes.", true);
+else {
+  navigator.serviceWorker.register("sw.js", { scope: "./" });
+  caches.match(dkey(META), { cacheName: CACHE }).then((r) => r && r.json()).then((m) => {
+    if (!m) return;
+    $("nombre").textContent = m.nombre; $("cargada").style.display = "block";
+    $("abrir").onclick = () => navigator.serviceWorker.ready.then(() => (location.href = dkey(m.entrada)));
+    $("quitar").onclick = async () => { await caches.delete(CACHE); $("cargada").style.display = "none"; msg("Quitada de este navegador."); };
+  }).catch(() => {});
+}
+const drop = $("drop"), inp = $("file");
+drop.onclick = () => inp.click();
+drop.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); inp.click(); } };
+inp.onchange = () => inp.files[0] && cargar(inp.files[0]);
+["dragenter", "dragover"].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.add("over"); }));
+["dragleave", "drop"].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.remove("over"); }));
+drop.addEventListener("drop", (e) => { const f = e.dataTransfer.files[0]; if (f) cargar(f); });
+</script>
+</body>
+</html>
